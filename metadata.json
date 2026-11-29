@@ -1,0 +1,6 @@
+{
+  "name": "Apex Drive — CRM Automotriz & Garage IA",
+  "description": "CRM automotriz e inventario interactivo estilo Need for Speed con estética Azul Tron, agente de WhatsApp con Gemini Function Calling y análisis multimodal de vehículos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
