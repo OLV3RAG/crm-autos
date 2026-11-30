@@ -13,7 +13,10 @@ type ServerDeps = {
   Type: any;
 };
 
-const MODEL = 'gemini-3.8-flash';
+const MODEL = 'gemini-3-flash-preview';
+const GEMINI_TIMEOUT_MS = 15_000;
+const GEMINI_FALLBACK_REPLY =
+  'Gracias por escribir a Apex Drive. Recibí tu mensaje y un asesor te responde en un momento.';
 const MEDIA_BUCKET = 'whatsapp-media';
 
 const DB_STAGES = ['Nuevo Lead', 'Cotizado', 'Prueba de Manejo', 'Escalado a Asesor'] as const;
@@ -287,10 +290,47 @@ function gemini(deps: ServerDeps, apiKey: string) {
   return new deps.GoogleGenAI({ apiKey });
 }
 
+function fallbackAdvice(): AdvisorJson {
+  return {
+    reply: GEMINI_FALLBACK_REPLY,
+    detected_stage: 'Nuevo Lead',
+    interest_vehicle_id: null,
+    detected_budget_mxn: null,
+    trade_in_vehicle: null,
+    escalate_to_human: false,
+    escalation_reason: null,
+  };
+}
+
+async function generateWithTimeout(ai: any, params: { model: string; contents: unknown; config: Record<string, unknown> }) {
+  const t0 = Date.now();
+  console.log('[gemini] calling model:', params.model);
+  const signal = AbortSignal.timeout(GEMINI_TIMEOUT_MS);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      ai.models.generateContent({
+        ...params,
+        config: {
+          ...params.config,
+          abortSignal: signal,
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Gemini tardó más de 15 segundos.')), GEMINI_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    console.log('[gemini] done in ms:', Date.now() - t0);
+  }
+}
+
 async function analyzeVehiclePhoto(deps: ServerDeps, apiKey: string, bytes: Buffer, mimeType: string, caption: string) {
   const ai = gemini(deps, apiKey);
   const { Type } = deps;
-  const response = await ai.models.generateContent({
+  const response = await generateWithTimeout(ai, {
     model: MODEL,
     contents: {
       parts: [
@@ -346,9 +386,11 @@ async function advise(input: {
 }): Promise<AdvisorJson> {
   const ai = gemini(input.deps, input.apiKey);
   const { Type } = input.deps;
-  const response = await ai.models.generateContent({
-    model: MODEL,
-    contents: [
+  let response: { text?: string };
+  try {
+    response = await generateWithTimeout(ai, {
+      model: MODEL,
+      contents: [
       `Inventario real EN STOCK (única fuente de autos, versiones y precios): ${JSON.stringify(input.inventory)}`,
       `Últimos mensajes del lead, del más antiguo al más reciente: ${JSON.stringify(input.history)}`,
       input.visionSummary ? `Análisis de la foto recibida: ${input.visionSummary}` : '',
@@ -356,7 +398,7 @@ async function advise(input: {
     ]
       .filter(Boolean)
       .join('\n\n'),
-    config: {
+      config: {
       responseMimeType: 'application/json',
       systemInstruction: [
         'Eres el asesor virtual de Apex Drive y respondes por WhatsApp en español, de forma breve y natural.',
@@ -381,11 +423,15 @@ async function advise(input: {
         },
         required: ['reply', 'detected_stage', 'escalate_to_human'],
       },
-    },
-  });
+      },
+    });
+  } catch (err) {
+    console.warn(`[gemini] fallback: ${err instanceof Error ? err.message : String(err)}`);
+    return fallbackAdvice();
+  }
   const parsed = safeJson(response.text ?? '') as Partial<AdvisorJson> | null;
   const reply = asText(parsed?.reply);
-  if (!reply) throw new Error('Gemini no devolvió una respuesta utilizable.');
+  if (!reply) return fallbackAdvice();
   return {
     reply,
     detected_stage: asText(parsed?.detected_stage) || 'Nuevo Lead',
