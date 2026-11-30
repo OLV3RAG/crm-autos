@@ -14,7 +14,7 @@ type ServerDeps = {
 };
 
 const GRAPH = 'https://graph.facebook.com/v21.0';
-const MODEL = 'gemini-2.5-flash';
+const MODEL = 'gemini-3.8-flash';
 const MEDIA_BUCKET = 'whatsapp-media';
 
 const DB_STAGES = ['Nuevo Lead', 'Cotizado', 'Prueba de Manejo', 'Escalado a Asesor'] as const;
