@@ -1,7 +1,11 @@
 // Webhook oficial de WhatsApp Cloud API para Apex Drive.
 // GET/POST /api/webhook/whatsapp
-// La verificación GET de Meta no importa Supabase ni Gemini: un fallo al
-// cargar esos módulos no debe tumbar el challenge.
+// Los imports locales van con .js: en Vercel el archivo compilado es ESM
+// y Node no resuelve rutas sin extensión. Gemini sigue en import() dentro
+// del POST para que el GET de Meta no lo cargue.
+import { readServerEnv } from '../_lib/env.js';
+import { createSupabaseAdmin } from '../_lib/supabaseAdmin.js';
+
 type ServerDeps = {
   readServerEnv: (name: string) => string;
   createSupabaseAdmin: () => any;
@@ -541,11 +545,7 @@ export default async function handler(req: any, res: any) {
     const messages = value?.messages ?? [];
     if (!value || messages.length === 0) return res.status(200).json({ ok: true });
 
-    const [{ readServerEnv }, { createSupabaseAdmin }, genai] = await Promise.all([
-      import('../_lib/env.js'),
-      import('../_lib/supabaseAdmin.js'),
-      import('@google/genai'),
-    ]);
+    const genai = await import('@google/genai');
     const deps: ServerDeps = {
       readServerEnv,
       createSupabaseAdmin,
