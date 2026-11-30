@@ -13,7 +13,6 @@ type ServerDeps = {
   Type: any;
 };
 
-const GRAPH = 'https://graph.facebook.com/v21.0';
 const MODEL = 'gemini-3.8-flash';
 const MEDIA_BUCKET = 'whatsapp-media';
 
@@ -74,6 +73,10 @@ type AdvisorJson = {
 
 function digitsOnly(value: string): string {
   return value.replace(/\D/g, '');
+}
+
+function normalizeMexicanPhone(phone: string): string {
+  return phone.startsWith('521') && phone.length === 13 ? '52' + phone.slice(3) : phone;
 }
 
 function phoneCandidates(from: string): string[] {
@@ -141,25 +144,19 @@ function messageStamp(message: WaMessage): string {
   return new Date().toISOString();
 }
 
-async function graphJson<T>(path: string, token: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path.startsWith('http') ? path : `${GRAPH}/${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
+async function downloadWhatsAppImage(imageId: string) {
+  const token = process.env.WHATSAPP_TOKEN ?? '';
+  const metaResponse = await fetch(`https://graph.facebook.com/v21.0/${imageId}`, {
+    headers: { Authorization: `Bearer ${token}` },
   });
-  const payload = (await response.json().catch(() => null)) as { error?: { message?: string } } & T;
-  if (!response.ok) {
-    throw new Error(payload?.error?.message || `WhatsApp Cloud API respondió ${response.status}.`);
+  const meta = (await metaResponse.json().catch(() => null)) as {
+    url?: string;
+    mime_type?: string;
+    error?: { message?: string };
+  } | null;
+  if (!metaResponse.ok || !meta?.url) {
+    throw new Error(meta?.error?.message || 'WhatsApp no devolvió la URL temporal de la imagen.');
   }
-  return payload;
-}
-
-async function downloadWhatsAppImage(imageId: string, token: string) {
-  const meta = await graphJson<{ url?: string; mime_type?: string }>(imageId, token);
-  if (!meta.url) throw new Error('WhatsApp no devolvió la URL temporal de la imagen.');
   const binary = await fetch(meta.url, { headers: { Authorization: `Bearer ${token}` } });
   if (!binary.ok) throw new Error(`No se pudo descargar la imagen de WhatsApp (${binary.status}).`);
   const bytes = Buffer.from(await binary.arrayBuffer());
@@ -264,16 +261,26 @@ async function ensureLead(
 }
 
 async function sendText(to: string, body: string, token: string, phoneId: string) {
-  await graphJson(`${phoneId}/messages`, token, {
+  const response = await fetch(`https://graph.facebook.com/v21.0/${phoneId}/messages`, {
     method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
     body: JSON.stringify({
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to: digitsOnly(to),
+      to: normalizeMexicanPhone(digitsOnly(to)),
       type: 'text',
       text: { preview_url: false, body },
     }),
   });
+  const responseText = await response.text();
+  console.log('[whatsapp/send] response:', response.status, responseText);
+  const payload = safeJson(responseText) as { error?: { message?: string } } | null;
+  if (!response.ok) {
+    throw new Error(payload?.error?.message || `WhatsApp Cloud API respondió ${response.status}.`);
+  }
 }
 
 function gemini(deps: ServerDeps, apiKey: string) {
@@ -414,9 +421,9 @@ async function processIncoming(db: any, value: WaValue, deps: ServerDeps) {
   let imageBytes: Buffer | null = null;
   let imageMime = 'image/jpeg';
   const lead = await ensureLead(db, message.from, profileName, at, preexisting);
-  if (message.image?.id && token) {
+  if (message.type === 'image' && message.image?.id) {
     try {
-      const downloaded = await downloadWhatsAppImage(message.image.id, token);
+      const downloaded = await downloadWhatsAppImage(message.image.id);
       imageBytes = downloaded.bytes;
       imageMime = message.image.mime_type || downloaded.mimeType;
       imageUrl = await storePublicImage(db, lead.id, message.id, imageBytes, imageMime);
@@ -452,7 +459,7 @@ async function processIncoming(db: any, value: WaValue, deps: ServerDeps) {
   let visionSummary = asText(existing.data?.vision_summary);
   if (imageBytes && !visionSummary) {
     try {
-      visionSummary = await analyzeVehiclePhoto(deps, apiKey, imageBytes, imageMime, caption || textBody);
+      visionSummary = await analyzeVehiclePhoto(deps, apiKey, imageBytes, imageMime, asText(message.image?.caption) || textBody);
       if (visionSummary) {
         await db.from('messages').update({ vision_summary: visionSummary, attached_image_url: imageUrl }).eq('id', message.id);
       }

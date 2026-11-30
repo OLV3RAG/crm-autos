@@ -34,6 +34,10 @@ function phoneDigits(phone: string): string {
   return phone.replace(/\D/g, '');
 }
 
+function normalizeMexicanPhone(phone: string): string {
+  return phone.startsWith('521') && phone.length === 13 ? '52' + phone.slice(3) : phone;
+}
+
 async function deliverWhatsApp(to: string, text: string, imageUrl: string) {
   const token = readServerEnv('WHATSAPP_TOKEN');
   const phoneId = readServerEnv('WHATSAPP_PHONE_ID');
@@ -41,19 +45,20 @@ async function deliverWhatsApp(to: string, text: string, imageUrl: string) {
     return { delivered: false as const, imageSent: false };
   }
 
+  const recipient = normalizeMexicanPhone(phoneDigits(to));
   const publicImage = /^https:\/\//i.test(imageUrl) ? imageUrl : '';
   const payload = publicImage
     ? {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
-        to,
+        to: recipient,
         type: 'image',
         image: { link: publicImage, caption: text.slice(0, 1024) },
       }
     : {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
-        to,
+        to: recipient,
         type: 'text',
         text: { preview_url: false, body: text },
       };
@@ -66,11 +71,18 @@ async function deliverWhatsApp(to: string, text: string, imageUrl: string) {
     },
     body: JSON.stringify(payload),
   });
-
-  const result = (await response.json().catch(() => null)) as {
-    error?: { message?: string };
-    messages?: Array<{ id?: string }>;
-  } | null;
+  const responseText = await response.text();
+  console.log('[whatsapp/send] response:', response.status, responseText);
+  const result = (() => {
+    try {
+      return JSON.parse(responseText) as {
+        error?: { message?: string };
+        messages?: Array<{ id?: string }>;
+      };
+    } catch {
+      return null;
+    }
+  })();
 
   if (!response.ok) {
     const message = result?.error?.message || `WhatsApp Cloud API respondió ${response.status}.`;
