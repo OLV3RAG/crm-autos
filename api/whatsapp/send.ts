@@ -34,8 +34,8 @@ function phoneDigits(phone: string): string {
   return phone.replace(/\D/g, '');
 }
 
-function normalizeMexicanPhone(phone: string): string {
-  return phone.startsWith('521') && phone.length === 13 ? '52' + phone.slice(3) : phone;
+function normalizeMexicanPhone(rawPhone: string): string {
+  return rawPhone.replace(/\D/g, '').replace(/^521(\d{10})$/, '52$1');
 }
 
 async function deliverWhatsApp(to: string, text: string, imageUrl: string) {
@@ -45,7 +45,7 @@ async function deliverWhatsApp(to: string, text: string, imageUrl: string) {
     return { delivered: false as const, imageSent: false };
   }
 
-  const recipient = normalizeMexicanPhone(phoneDigits(to));
+  const recipient = normalizeMexicanPhone(to);
   const publicImage = /^https:\/\//i.test(imageUrl) ? imageUrl : '';
   const payload = publicImage
     ? {
@@ -172,6 +172,7 @@ export default async function handler(req: any, res: any) {
     .single();
 
   if (inserted.error || !inserted.data) {
+    if (inserted.error) console.error('[supabase] error:', JSON.stringify(inserted.error));
     return res.status(500).json({
       error: `No se pudo guardar el mensaje: ${inserted.error?.message ?? 'respuesta vacía'}`,
       code: 'supabase_write_failed',

@@ -78,8 +78,13 @@ function digitsOnly(value: string): string {
   return value.replace(/\D/g, '');
 }
 
-function normalizeMexicanPhone(phone: string): string {
-  return phone.startsWith('521') && phone.length === 13 ? '52' + phone.slice(3) : phone;
+function normalizeMexicanPhone(rawPhone: string): string {
+  return rawPhone.replace(/\D/g, '').replace(/^521(\d{10})$/, '52$1');
+}
+
+function reportSupabaseError(error: unknown) {
+  if (!error) return;
+  console.error('[supabase] error:', JSON.stringify(error));
 }
 
 function phoneCandidates(from: string): string[] {
@@ -203,7 +208,10 @@ async function findLead(db: any, from: string): Promise<LeadRow | null> {
     .from('leads')
     .select('id, name, phone, control_mode, stage, interest_label, interest_vehicle_id, unread_count, searched_vehicle')
     .in('phone', candidates);
-  if (error) throw new Error(`lectura de lead: ${error.message}`);
+  if (error) {
+    reportSupabaseError(error);
+    throw new Error(`lectura de lead: ${error.message}`);
+  }
   return ((data ?? [])[0] as LeadRow | undefined) ?? null;
 }
 
@@ -227,7 +235,10 @@ async function ensureLead(
         ...(preexistingMessage ? {} : { followup_sent: false }),
       })
       .eq('id', existing.id);
-    if (error) throw new Error(`actualización de lead: ${error.message}`);
+    if (error) {
+      reportSupabaseError(error);
+      throw new Error(`actualización de lead: ${error.message}`);
+    }
     return { ...existing, unread_count: Number.isFinite(nextUnread) ? nextUnread : 1 };
   }
 
@@ -243,27 +254,34 @@ async function ensureLead(
     unread_count: 1,
     searched_vehicle: '',
   };
-  const { error } = await db.from('leads').insert({
-    id: created.id,
-    name: created.name,
-    phone: created.phone,
-    initials: initialsFor(name),
-    stage: 'Nuevo Lead',
-    interest_label: 'Por definir',
-    control_mode: 'AI',
-    last_customer_message_at: at,
-    followup_sent: false,
-    unread_count: 1,
-    searched_vehicle: '',
-    detected_budget_mxn: '',
-    trade_in_vehicle: '',
-    summary_updated_at: at,
-  });
-  if (error) throw new Error(`alta de lead: ${error.message}`);
+  const { error } = await db.from('leads').upsert(
+    {
+      id: created.id,
+      name: created.name,
+      phone: created.phone,
+      initials: initialsFor(name),
+      stage: 'Nuevo Lead',
+      interest_label: 'Por definir',
+      control_mode: 'AI',
+      last_customer_message_at: at,
+      followup_sent: false,
+      unread_count: 1,
+      searched_vehicle: '',
+      detected_budget_mxn: '',
+      trade_in_vehicle: '',
+      summary_updated_at: at,
+    },
+    { onConflict: 'id' }
+  );
+  if (error) {
+    reportSupabaseError(error);
+    throw new Error(`alta de lead: ${error.message}`);
+  }
   return created;
 }
 
-async function sendText(to: string, body: string, token: string, phoneId: string) {
+async function sendText(rawPhone: string, body: string, token: string, phoneId: string) {
+  const to = normalizeMexicanPhone(rawPhone);
   const response = await fetch(`https://graph.facebook.com/v21.0/${phoneId}/messages`, {
     method: 'POST',
     headers: {
@@ -273,7 +291,7 @@ async function sendText(to: string, body: string, token: string, phoneId: string
     body: JSON.stringify({
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to: normalizeMexicanPhone(digitsOnly(to)),
+      to,
       type: 'text',
       text: { preview_url: false, body },
     }),
@@ -455,11 +473,17 @@ async function processIncoming(db: any, value: WaValue, deps: ServerDeps) {
 
   const replyId = `reply-${message.id}`;
   const alreadyReplied = await db.from('messages').select('id').eq('id', replyId).maybeSingle();
-  if (alreadyReplied.error) throw new Error(alreadyReplied.error.message);
+  if (alreadyReplied.error) {
+    reportSupabaseError(alreadyReplied.error);
+    throw new Error(alreadyReplied.error.message);
+  }
   if (alreadyReplied.data) return;
 
   const existing = await db.from('messages').select('id, vision_summary').eq('id', message.id).maybeSingle();
-  if (existing.error) throw new Error(existing.error.message);
+  if (existing.error) {
+    reportSupabaseError(existing.error);
+    throw new Error(existing.error.message);
+  }
   const preexisting = Boolean(existing.data);
 
   const token = deps.readServerEnv('WHATSAPP_TOKEN');
@@ -479,17 +503,23 @@ async function processIncoming(db: any, value: WaValue, deps: ServerDeps) {
   }
 
   if (!existing.data) {
-    const inserted = await db.from('messages').insert({
-      id: message.id,
-      lead_id: lead.id,
-      sender: 'customer',
-      body: inboundText,
-      created_at: at,
-      attached_vehicle_id: null,
-      attached_image_url: imageUrl,
-      vision_summary: null,
-    });
-    if (inserted.error) throw new Error(`alta de mensaje: ${inserted.error.message}`);
+    const inserted = await db.from('messages').upsert(
+      {
+        id: message.id,
+        lead_id: lead.id,
+        sender: 'customer',
+        body: inboundText,
+        created_at: at,
+        attached_vehicle_id: null,
+        attached_image_url: imageUrl,
+        vision_summary: null,
+      },
+      { onConflict: 'id' }
+    );
+    if (inserted.error) {
+      reportSupabaseError(inserted.error);
+      throw new Error(`alta de mensaje: ${inserted.error.message}`);
+    }
   }
 
   // Un reintento de Meta puede llegar después de pasar el lead a HUMAN.
@@ -507,7 +537,11 @@ async function processIncoming(db: any, value: WaValue, deps: ServerDeps) {
     try {
       visionSummary = await analyzeVehiclePhoto(deps, apiKey, imageBytes, imageMime, asText(message.image?.caption) || textBody);
       if (visionSummary) {
-        await db.from('messages').update({ vision_summary: visionSummary, attached_image_url: imageUrl }).eq('id', message.id);
+        const visionUpdate = await db
+          .from('messages')
+          .update({ vision_summary: visionSummary, attached_image_url: imageUrl })
+          .eq('id', message.id);
+        if (visionUpdate.error) reportSupabaseError(visionUpdate.error);
       }
     } catch (err) {
       console.warn(`[webhook/whatsapp] visión: ${err instanceof Error ? err.message : String(err)}`);
@@ -518,7 +552,10 @@ async function processIncoming(db: any, value: WaValue, deps: ServerDeps) {
     .from('vehicles')
     .select('id, brand, model, year, version, category, price_mxn, color, mileage_km, engine_label, horsepower')
     .eq('status', 'EN STOCK');
-  if (stock.error) throw new Error(`inventario: ${stock.error.message}`);
+  if (stock.error) {
+    reportSupabaseError(stock.error);
+    throw new Error(`inventario: ${stock.error.message}`);
+  }
   const inventory = (stock.data ?? []) as StockVehicle[];
 
   const historyQuery = await db
@@ -527,7 +564,10 @@ async function processIncoming(db: any, value: WaValue, deps: ServerDeps) {
     .eq('lead_id', lead.id)
     .order('created_at', { ascending: false })
     .limit(10);
-  if (historyQuery.error) throw new Error(`historial: ${historyQuery.error.message}`);
+  if (historyQuery.error) {
+    reportSupabaseError(historyQuery.error);
+    throw new Error(`historial: ${historyQuery.error.message}`);
+  }
   const history = [...(historyQuery.data ?? [])].reverse().map((row) => ({
     sender: String(row.sender),
     body: String(row.body),
@@ -548,16 +588,21 @@ async function processIncoming(db: any, value: WaValue, deps: ServerDeps) {
     : lead.interest_label || 'Por definir';
 
   await sendText(message.from, decision.reply, token, phoneId);
-  const savedReply = await db.from('messages').insert({
-    id: replyId,
-    lead_id: lead.id,
-    sender: 'ai',
-    body: decision.reply,
-    attached_vehicle_id: matched?.id ?? null,
-    attached_image_url: null,
-    vision_summary: null,
-  });
-  if (savedReply.error && !/duplicate key/i.test(savedReply.error.message)) {
+  const savedReply = await db.from('messages').upsert(
+    {
+      id: replyId,
+      lead_id: lead.id,
+      sender: 'ai',
+      body: decision.reply,
+      created_at: new Date().toISOString(),
+      attached_vehicle_id: matched?.id ?? null,
+      attached_image_url: null,
+      vision_summary: null,
+    },
+    { onConflict: 'id' }
+  );
+  if (savedReply.error) {
+    reportSupabaseError(savedReply.error);
     throw new Error(`alta de respuesta: ${savedReply.error.message}`);
   }
 
@@ -575,7 +620,10 @@ async function processIncoming(db: any, value: WaValue, deps: ServerDeps) {
       control_mode: decision.escalate_to_human ? 'HUMAN' : 'AI',
     })
     .eq('id', lead.id);
-  if (leadUpdate.error) throw new Error(`cierre de lead: ${leadUpdate.error.message}`);
+  if (leadUpdate.error) {
+    reportSupabaseError(leadUpdate.error);
+    throw new Error(`cierre de lead: ${leadUpdate.error.message}`);
+  }
 }
 
 export default async function handler(req: any, res: any) {
