@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { readServerEnv } from './env';
+import { readServerEnv } from './env.js';
 
 export function createSupabaseAdmin(): SupabaseClient | null {
   const url = readServerEnv('SUPABASE_URL');

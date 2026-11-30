@@ -1,8 +1,7 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { serverEnvPresence } from './_lib/env';
-import { createSupabaseAdmin } from './_lib/supabaseAdmin';
+import { serverEnvPresence } from './_lib/env.js';
+import { createSupabaseAdmin } from './_lib/supabaseAdmin.js';
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+export default async function handler(req: any, res: any) {
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET');
     return res.status(405).json({ error: 'Método no permitido. Usa GET.' });

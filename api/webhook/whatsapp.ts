@@ -1,12 +1,13 @@
 // Webhook oficial de WhatsApp Cloud API para Apex Drive.
 // GET/POST /api/webhook/whatsapp
-// Verifica el token de Meta, guarda el mensaje en Supabase y, si el lead
-// sigue en control_mode AI, responde con Gemini usando solo inventario EN STOCK.
-import { GoogleGenAI, Type } from '@google/genai';
-import type { VercelRequest, VercelResponse } from '@vercel/node';
-import type { SupabaseClient } from '@supabase/supabase-js';
-import { readServerEnv } from '../_lib/env';
-import { createSupabaseAdmin } from '../_lib/supabaseAdmin';
+// La verificación GET de Meta no importa Supabase ni Gemini: un fallo al
+// cargar esos módulos no debe tumbar el challenge.
+type ServerDeps = {
+  readServerEnv: (name: string) => string;
+  createSupabaseAdmin: () => any;
+  GoogleGenAI: any;
+  Type: any;
+};
 
 const GRAPH = 'https://graph.facebook.com/v21.0';
 const MODEL = 'gemini-2.5-flash';
@@ -67,12 +68,6 @@ type AdvisorJson = {
   escalation_reason: string | null;
 };
 
-function queryValue(req: VercelRequest, name: string): string {
-  const value = req.query[name];
-  if (Array.isArray(value)) return typeof value[0] === 'string' ? value[0] : '';
-  return typeof value === 'string' ? value : '';
-}
-
 function digitsOnly(value: string): string {
   return value.replace(/\D/g, '');
 }
@@ -111,7 +106,7 @@ function asText(value: unknown): string {
   return trimmed;
 }
 
-function readPayload(req: VercelRequest): WaValue | null {
+function readPayload(req: any): WaValue | null {
   const raw = req.body;
   const body = typeof raw === 'string' ? safeJson(raw) : raw;
   if (!body || typeof body !== 'object') return null;
@@ -169,7 +164,7 @@ async function downloadWhatsAppImage(imageId: string, token: string) {
 }
 
 async function storePublicImage(
-  db: SupabaseClient,
+  db: any,
   leadId: string,
   messageId: string,
   bytes: Buffer,
@@ -197,7 +192,7 @@ async function storePublicImage(
   return data.publicUrl || null;
 }
 
-async function findLead(db: SupabaseClient, from: string): Promise<LeadRow | null> {
+async function findLead(db: any, from: string): Promise<LeadRow | null> {
   const candidates = phoneCandidates(from);
   if (candidates.length === 0) return null;
   const { data, error } = await db
@@ -209,7 +204,7 @@ async function findLead(db: SupabaseClient, from: string): Promise<LeadRow | nul
 }
 
 async function ensureLead(
-  db: SupabaseClient,
+  db: any,
   from: string,
   profileName: string,
   at: string,
@@ -277,12 +272,13 @@ async function sendText(to: string, body: string, token: string, phoneId: string
   });
 }
 
-function gemini(apiKey: string) {
-  return new GoogleGenAI({ apiKey });
+function gemini(deps: ServerDeps, apiKey: string) {
+  return new deps.GoogleGenAI({ apiKey });
 }
 
-async function analyzeVehiclePhoto(apiKey: string, bytes: Buffer, mimeType: string, caption: string) {
-  const ai = gemini(apiKey);
+async function analyzeVehiclePhoto(deps: ServerDeps, apiKey: string, bytes: Buffer, mimeType: string, caption: string) {
+  const ai = gemini(deps, apiKey);
+  const { Type } = deps;
   const response = await ai.models.generateContent({
     model: MODEL,
     contents: {
@@ -330,13 +326,15 @@ async function analyzeVehiclePhoto(apiKey: string, bytes: Buffer, mimeType: stri
 }
 
 async function advise(input: {
+  deps: ServerDeps;
   apiKey: string;
   inventory: StockVehicle[];
   history: Array<{ sender: string; body: string }>;
   inbound: string;
   visionSummary: string;
 }): Promise<AdvisorJson> {
-  const ai = gemini(input.apiKey);
+  const ai = gemini(input.deps, input.apiKey);
+  const { Type } = input.deps;
   const response = await ai.models.generateContent({
     model: MODEL,
     contents: [
@@ -388,7 +386,7 @@ async function advise(input: {
   };
 }
 
-async function processIncoming(db: SupabaseClient, value: WaValue) {
+async function processIncoming(db: any, value: WaValue, deps: ServerDeps) {
   const message = value.messages?.[0];
   if (!message?.id || !message.from) return;
   const at = messageStamp(message);
@@ -407,7 +405,7 @@ async function processIncoming(db: SupabaseClient, value: WaValue) {
   if (existing.error) throw new Error(existing.error.message);
   const preexisting = Boolean(existing.data);
 
-  const token = readServerEnv('WHATSAPP_TOKEN');
+  const token = deps.readServerEnv('WHATSAPP_TOKEN');
   let imageUrl: string | null = null;
   let imageBytes: Buffer | null = null;
   let imageMime = 'image/jpeg';
@@ -441,8 +439,8 @@ async function processIncoming(db: SupabaseClient, value: WaValue) {
   // Solo ahí se continúa, para no dejar al cliente sin la respuesta ya generada.
   if (lead.control_mode === 'HUMAN' && !preexisting) return;
 
-  const apiKey = readServerEnv('GEMINI_API_KEY');
-  const phoneId = readServerEnv('WHATSAPP_PHONE_ID');
+  const apiKey = deps.readServerEnv('GEMINI_API_KEY');
+  const phoneId = deps.readServerEnv('WHATSAPP_PHONE_ID');
   if (!apiKey || !token || !phoneId) {
     throw new Error('Faltan GEMINI_API_KEY, WHATSAPP_TOKEN o WHATSAPP_PHONE_ID en el servidor.');
   }
@@ -450,7 +448,7 @@ async function processIncoming(db: SupabaseClient, value: WaValue) {
   let visionSummary = asText(existing.data?.vision_summary);
   if (imageBytes && !visionSummary) {
     try {
-      visionSummary = await analyzeVehiclePhoto(apiKey, imageBytes, imageMime, caption || textBody);
+      visionSummary = await analyzeVehiclePhoto(deps, apiKey, imageBytes, imageMime, caption || textBody);
       if (visionSummary) {
         await db.from('messages').update({ vision_summary: visionSummary, attached_image_url: imageUrl }).eq('id', message.id);
       }
@@ -479,6 +477,7 @@ async function processIncoming(db: SupabaseClient, value: WaValue) {
   }));
 
   const decision = await advise({
+    deps,
     apiKey,
     inventory,
     history,
@@ -522,15 +521,12 @@ async function processIncoming(db: SupabaseClient, value: WaValue) {
   if (leadUpdate.error) throw new Error(`cierre de lead: ${leadUpdate.error.message}`);
 }
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+export default async function handler(req: any, res: any) {
   if (req.method === 'GET') {
-    const mode = queryValue(req, 'hub.mode');
-    const token = queryValue(req, 'hub.verify_token');
-    const challenge = queryValue(req, 'hub.challenge');
-    const expected = readServerEnv('WHATSAPP_VERIFY_TOKEN');
-    if (mode === 'subscribe' && expected && token === expected) {
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      return res.status(200).send(challenge);
+    const mode = req.query['hub.mode'];
+    const token = req.query['hub.verify_token'];
+    if (mode === 'subscribe' && token === process.env.WHATSAPP_VERIFY_TOKEN) {
+      return res.status(200).send(req.query['hub.challenge']);
     }
     return res.status(403).end();
   }
@@ -545,11 +541,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const messages = value?.messages ?? [];
     if (!value || messages.length === 0) return res.status(200).json({ ok: true });
 
-    const db = createSupabaseAdmin();
+    const [{ readServerEnv }, { createSupabaseAdmin }, genai] = await Promise.all([
+      import('../_lib/env.js'),
+      import('../_lib/supabaseAdmin.js'),
+      import('@google/genai'),
+    ]);
+    const deps: ServerDeps = {
+      readServerEnv,
+      createSupabaseAdmin,
+      GoogleGenAI: genai.GoogleGenAI,
+      Type: genai.Type,
+    };
+    const db = deps.createSupabaseAdmin();
     if (!db) {
       return res.status(500).json({ error: 'Supabase no está configurado en el servidor.' });
     }
-    await processIncoming(db, value);
+    await processIncoming(db, value, deps);
     return res.status(200).json({ ok: true });
   } catch (err) {
     console.error('[webhook/whatsapp]', err instanceof Error ? err.message : err);

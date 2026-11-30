@@ -2,9 +2,8 @@
 // GET /api/cron/followup
 // Vercel Cron lo llama con Authorization: Bearer CRON_SECRET.
 import { timingSafeEqual } from 'node:crypto';
-import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { readServerEnv } from '../_lib/env';
-import { createSupabaseAdmin } from '../_lib/supabaseAdmin';
+import { readServerEnv } from '../_lib/env.js';
+import { createSupabaseAdmin } from '../_lib/supabaseAdmin.js';
 
 const GRAPH = 'https://graph.facebook.com/v21.0';
 const DEFAULT_TEMPLATE = 'seguimiento_cotizacion_auto';
@@ -19,13 +18,13 @@ type DueLead = {
   interest_label: string | null;
 };
 
-function headerValue(req: VercelRequest, name: string): string {
+function headerValue(req: any, name: string): string {
   const value = req.headers[name];
   if (Array.isArray(value)) return value[0] ?? '';
   return typeof value === 'string' ? value : '';
 }
 
-function authorized(req: VercelRequest): boolean {
+function authorized(req: any): boolean {
   const secret = process.env.CRON_SECRET?.trim() ?? '';
   const received = headerValue(req, 'authorization');
   if (!secret || !received) return false;
@@ -90,7 +89,7 @@ async function sendTemplate(input: {
   }
 }
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+export default async function handler(req: any, res: any) {
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET');
     return res.status(405).json({ error: 'Método no permitido.' });

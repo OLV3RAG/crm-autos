@@ -1,6 +1,5 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { readServerEnv } from '../_lib/env';
-import { createSupabaseAdmin } from '../_lib/supabaseAdmin';
+import { readServerEnv } from '../_lib/env.js';
+import { createSupabaseAdmin } from '../_lib/supabaseAdmin.js';
 
 type OutboundSender = 'agent' | 'ai';
 
@@ -17,7 +16,7 @@ function asText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function readBody(req: VercelRequest): SendBody | null {
+function readBody(req: any): SendBody | null {
   const raw = req.body;
   if (!raw) return null;
   if (typeof raw === 'string') {
@@ -85,7 +84,7 @@ async function deliverWhatsApp(to: string, text: string, imageUrl: string) {
   };
 }
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return res.status(405).json({ error: 'Método no permitido. Usa POST.', code: 'method_not_allowed' });
